@@ -13,6 +13,8 @@
 
 #define RANGE 500
 #define TARGET 2105
+#define START_PWM 35    //启摆力度，太小摆不上、太大摆过头，实测定
+#define START_TIME 100  //每次瞬时驱动力时长(ms)，参照值80~120
 uint16_t Angle;
 int16_t Location;
 int16_t Speed;
@@ -55,7 +57,14 @@ int main(void)
 		KeyNum=Key_GetNum();
 		if(KeyNum==1)
 		{
-			RunState = !RunState;
+			if(RunState==0)
+			{
+				RunState=21;    //从向左摆动开始，让摆杆先离开角度传感器盲区
+			}
+			else
+			{
+				RunState=0;
+			}
 		}
 		if(KeyNum==2)
 		{
@@ -110,28 +119,124 @@ int main(void)
 
 void TIM1_UP_IRQHandler(void)
 {
-	static uint16_t Count1;
-	static uint16_t Count2;
+	static uint16_t Count0, Count1, Count2, CountTime;
+	static uint16_t Angle0, Angle1, Angle2;    //以40ms为间隔连续采样3次角度，用于判断摆杆最高点
 	if (TIM_GetITStatus(TIM1, TIM_IT_Update) == SET)
-	{   
+	{
 		Key_Tick();
 		Angle=Sensor_GetValue();
 		Speed=Encoder_Get();
 		Location+=Speed;
-		if(!((Angle>=Incycle.target-RANGE)&&(Angle<=Incycle.target+RANGE)))
+
+		if(RunState==0)                          //停止
 		{
-			RunState=0;
+			Motor_SetPWM(0);
 		}
-		if(RunState==1)
+		else if(RunState==1)                     //判断：每40ms采样一次，识别最高点和进入中心区间
 		{
-			Count1 ++;
-			if (Count1 >= 5)
+			Count0++;
+			if(Count0>=40)
 			{
-				Count1 = 0;
+				Count0=0;
+				Angle2=Angle1;
+				Angle1=Angle0;
+				Angle0=Angle;
+
+				//右侧最高点（三次都在右侧区间，且中间一次最小）
+				if(Angle0>Incycle.target+RANGE
+				 && Angle1>Incycle.target+RANGE
+				 && Angle2>Incycle.target+RANGE
+				 && Angle1<Angle0 && Angle1<Angle2)
+				{
+					RunState=21;                 //转入向左摆动
+				}
+				//左侧最高点（三次都在左侧区间，且中间一次最大）
+				if(Angle0<Incycle.target-RANGE
+				 && Angle1<Incycle.target-RANGE
+				 && Angle2<Incycle.target-RANGE
+				 && Angle1>Angle0 && Angle1>Angle2)
+				{
+					RunState=31;                 //转入向右摆动
+				}
+				//连续两次进入中心区间，启摆完成
+				if(Angle0>Incycle.target-RANGE && Angle0<Incycle.target+RANGE
+				 && Angle1>Incycle.target-RANGE && Angle1<Incycle.target+RANGE)
+				{
+					Location=0;                  //位置归零，位置环以当前为原点
+					Incycle.ErrorInt=0;          //清积分，避免错误初值冲击
+					Outcycle.ErrorInt=0;
+					Incycle.target=TARGET;       //目标角度复位，防止上次残留偏移影响判断
+					RunState=4;
+				}
+			}
+		}
+		else if(RunState==21)                    //向左摆动（正值）
+		{
+			Motor_SetPWM(START_PWM);
+			CountTime=START_TIME;
+			RunState=22;
+		}
+		else if(RunState==22)                    //延时
+		{
+			CountTime--;
+			if(CountTime==0) RunState=23;
+		}
+		else if(RunState==23)                    //向右摆动（负值）
+		{
+			Motor_SetPWM(-START_PWM);
+			CountTime=START_TIME;
+			RunState=24;
+		}
+		else if(RunState==24)                    //延时
+		{
+			CountTime--;
+			if(CountTime==0)
+			{
+				Motor_SetPWM(0);
+				RunState=1;                      //回到判断，继续下一轮
+			}
+		}
+		else if(RunState==31)                    //向右摆动（负值）
+		{
+			Motor_SetPWM(-START_PWM);
+			CountTime=START_TIME;
+			RunState=32;
+		}
+		else if(RunState==32)                    //延时
+		{
+			CountTime--;
+			if(CountTime==0) RunState=33;
+		}
+		else if(RunState==33)                    //向左摆动（正值）
+		{
+			Motor_SetPWM(START_PWM);
+			CountTime=START_TIME;
+			RunState=34;
+		}
+		else if(RunState==34)                    //延时
+		{
+			CountTime--;
+			if(CountTime==0)
+			{
+				Motor_SetPWM(0);
+				RunState=1;                      //回到判断，继续下一轮
+			}
+		}
+		else if(RunState==4)                     //倒立摆：你原来的控制逻辑，原样保留
+		{
+			//摆杆倒下自动停止
+			if(!((Angle>=Incycle.target-RANGE)&&(Angle<=Incycle.target+RANGE)))
+			{
+				RunState=0;
+			}
+			Count1++;
+			if(Count1>=5)
+			{
+				Count1=0;
 				Incycle.actual=Angle;
 				PID_Update(&Incycle);
 				Motor_SetPWM(Incycle.out);
-			}	
+			}
 			Count2++;
 			if(Count2>=40)
 			{
@@ -141,11 +246,7 @@ void TIM1_UP_IRQHandler(void)
 				Incycle.target=TARGET-Outcycle.out;
 			}
 		}
-		else
-		{
-			Motor_SetPWM(0);
-		}
-		
+
 		TIM_ClearITPendingBit(TIM1, TIM_IT_Update);
 	}
 }

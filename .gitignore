@@ -1,0 +1,12 @@
+# Keil 编译产物
+Objects/
+Listings/
+DebugConfig/
+*.uvguix.*
+
+# Keil 自动生成
+RTE/
+
+# 本地环境
+.vscode/
+.workbuddy/
